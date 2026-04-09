@@ -1,0 +1,153 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import React, { useState, useEffect, Component, ReactNode } from 'react';
+import { auth, db } from './lib/firebase';
+import { onAuthStateChanged, signInWithPopup, GoogleAuthProvider, signOut, User } from 'firebase/auth';
+import { doc, onSnapshot, collection, query, where, getDocs, addDoc, updateDoc, serverTimestamp, setDoc, getDocFromServer, orderBy, limit, increment, deleteDoc } from 'firebase/firestore';
+
+// Error Handling
+enum OperationType {
+  CREATE = 'create',
+  UPDATE = 'update',
+  DELETE = 'delete',
+  LIST = 'list',
+  GET = 'get',
+  WRITE = 'write',
+}
+
+interface FirestoreErrorInfo {
+  error: string;
+  operationType: OperationType;
+  path: string | null;
+  authInfo: {
+    userId: string | undefined;
+    email: string | null | undefined;
+    emailVerified: boolean | undefined;
+    isAnonymous: boolean | undefined;
+    tenantId: string | null | undefined;
+    providerInfo: {
+      providerId: string;
+      displayName: string | null;
+      email: string | null;
+      photoUrl: string | null;
+    }[];
+  }
+}
+
+function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null) {
+  const errInfo: FirestoreErrorInfo = {
+    error: error instanceof Error ? error.message : String(error),
+    authInfo: {
+      userId: auth.currentUser?.uid,
+      email: auth.currentUser?.email,
+      emailVerified: auth.currentUser?.emailVerified,
+      isAnonymous: auth.currentUser?.isAnonymous,
+      tenantId: auth.currentUser?.tenantId,
+      providerInfo: auth.currentUser?.providerData.map(provider => ({
+        providerId: provider.providerId,
+        displayName: provider.displayName,
+        email: provider.email,
+        photoUrl: provider.photoURL
+      })) || []
+    },
+    operationType,
+    path
+  }
+  console.error('Firestore Error: ', JSON.stringify(errInfo));
+  throw new Error(JSON.stringify(errInfo));
+}
+
+// Error Boundary
+class ErrorBoundary extends Component<{ children: ReactNode }, { hasError: boolean, errorInfo: string | null }> {
+  constructor(props: { children: ReactNode }) {
+    super(props);
+    this.state = { hasError: false, errorInfo: null };
+  }
+
+  static getDerivedStateFromError(error: any) {
+    return { hasError: true, errorInfo: error.message };
+  }
+
+  render() {
+    if (this.state.hasError) {
+      let displayMessage = "오류가 발생했습니다. 잠시 후 다시 시도해주세요.";
+      try {
+        const info = JSON.parse(this.state.errorInfo || "");
+        if (info.error.includes("permission-denied")) {
+          displayMessage = "데이터베이스 접근 권한이 없습니다. (Security Rules 확인 필요)";
+        }
+      } catch (e) {
+        // Not a JSON error
+      }
+
+      return (
+        <div className="min-h-screen bg-black flex items-center justify-center p-4">
+          <div className="bg-red-900/20 border border-red-500/50 p-8 rounded-3xl max-w-md w-full text-center">
+            <h2 className="text-2xl font-bold text-red-400 mb-4">시스템 오류</h2>
+            <p className="text-gray-300 mb-6">{displayMessage}</p>
+            <button 
+              onClick={() => window.location.reload()}
+              className="px-6 py-2 bg-red-500 text-white rounded-xl font-bold hover:bg-red-600 transition-all"
+            >
+              새로고침
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+import { motion, AnimatePresence } from 'motion/react';
+import { LogIn, LogOut, Plus, Users, Play, Image as ImageIcon, Send, Vote, Trophy, ArrowRight, RefreshCw, Heart, Bookmark, Trash2, Sparkles } from 'lucide-react';
+import { cn } from './lib/utils';
+import { QRCodeSVG } from 'qrcode.react';
+import { analyzeArtwork, getFeedback, generateArtworkImage } from './services/aiService';
+
+// --- Types ---
+type GameStatus = 'lobby' | 'playing' | 'voting' | 'result';
+
+interface RoundData {
+  artworkUrl: string;
+  artworkTitle?: string;
+  artworkArtist?: string;
+  artworkYear?: string;
+  artworkDescription?: string;
+  keywords?: string[];
+  winningDescription?: string;
+  generatedImageUrl?: string;
+}
+
+interface Game {
+  id: string;
+  hostId: string;
+  status: GameStatus;
+  rounds: number;
+  currentRound: number;
+  joinCode: string;
+  roundsData: RoundData[];
+  aiEnabled?: boolean;
+}
+
+interface Player {
+  id: string;
+  name: string;
+  difficulty: '상' | '중' | '하';
+  score: number;
+}
+
+interface Submission {
+  id: string;
+  playerId: string;
+  playerName: string;
+  content: string;
+  round: number;
+  aiFeedback?: string;
+  createdAt: any;
+}
+
+// (내용이 너무 길어 다음 메시지에 이어서 드립니다. 여기까지 복사해두셨나요?)
